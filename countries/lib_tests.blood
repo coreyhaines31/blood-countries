@@ -1,0 +1,212 @@
+namespace countries
+
+priv fn alpha2_of(input: str) -> str {
+    try {
+        let c = resolve(input)?
+        c.alpha2
+    } catch {
+        UnknownCountry { .. } => "?",
+    }
+}
+
+priv fn is_unknown(input: str) -> bool {
+    try {
+        let _ = resolve(input)?
+        false
+    } catch {
+        UnknownCountry { .. } => true,
+    }
+}
+
+test "United States spellings and codes resolve to US" {
+    assert alpha2_of("USA") == "US"
+    assert alpha2_of("United States") == "US"
+    assert alpha2_of("United States of America") == "US"
+    assert alpha2_of("US") == "US"
+    assert alpha2_of("us") == "US"
+    assert alpha2_of("840") == "US"
+    assert alpha2_of("U.S.A.") == "US"
+}
+
+test "United Kingdom spellings and codes resolve to GB" {
+    assert alpha2_of("UK") == "GB"
+    assert alpha2_of("GB") == "GB"
+    assert alpha2_of("GBR") == "GB"
+    assert alpha2_of("United Kingdom") == "GB"
+    assert alpha2_of("826") == "GB"
+}
+
+test "case and surrounding whitespace are ignored" {
+    assert alpha2_of("  united STATES  ") == "US"
+    assert alpha2_of("\tgbr\n") == "GB"
+    assert alpha2_of("uNiTeD   kInGdOm") == "GB"
+}
+
+test "numeric codes accept missing leading zeros" {
+    assert alpha2_of("4") == "AF"
+    assert alpha2_of("004") == "AF"
+    assert alpha2_of("276") == "DE"
+}
+
+test "accents, punctuation and endonyms" {
+    assert alpha2_of("Deutschland") == "DE"
+    assert alpha2_of("Côte d’Ivoire") == "CI"
+    assert alpha2_of("cote divoire") == "CI"
+    assert alpha2_of("Ivory Coast") == "CI"
+    assert alpha2_of("Bosnia & Herzegovina") == "BA"
+    assert alpha2_of("bosnia and herzegovina") == "BA"
+    assert alpha2_of("The Bahamas") == "BS"
+    assert alpha2_of("Saint Lucia") == "LC"
+    assert alpha2_of("St. Lucia") == "LC"
+    assert alpha2_of("Åland Islands") == "AX"
+}
+
+test "unknown input fails instead of guessing" {
+    assert is_unknown("Atlantis")
+    assert is_unknown("")
+    assert is_unknown("   ")
+    assert is_unknown("ZZ")
+    assert is_unknown("XK")
+    assert is_unknown("999")
+    assert is_unknown("1234")
+    assert is_unknown("United")
+    assert is_unknown("Unitd States")
+    assert find("Atlantis").is_none()
+    assert find("Germany").is_some()
+}
+
+test "unknown country error keeps the trimmed input" {
+    let msg = try {
+        let _ = resolve("  Narnia ")?
+        ""
+    } catch {
+        UnknownCountry { input } => input,
+    }
+    assert msg == "Narnia"
+}
+
+test "country record has every code and the CLDR name" {
+    let de = resolve("DE")?
+    assert de.alpha3 == "DEU"
+    assert de.numeric == "276"
+    assert de.name == "Germany"
+    let af = resolve("AFG")?
+    assert af.numeric == "004"
+}
+
+test "list has all 249 ISO 3166-1 countries in code order" {
+    let all = list()
+    assert all.len() == 249
+    assert count() == 249
+    assert all[0].alpha2 == "AD"
+    assert all[248].alpha2 == "ZW"
+    for i in 1..all.len() {
+        assert all[i - 1].alpha2 < all[i].alpha2
+    }
+}
+
+test "aliases lists the names resolve accepts" {
+    let names = aliases("GB")
+    assert names.contains("UK")
+    assert names.contains("Great Britain")
+    assert names.contains("United Kingdom")
+}
+
+test "US has 50 states plus DC" {
+    let us = subdivisions("US")?
+    assert us.len() == 51
+    let dc = false
+    for s in us {
+        assert s.country == "US"
+        assert s.code.starts_with("US-")
+        if s.code == "US-DC" { dc = true }
+    }
+    assert dc
+    assert us[0].code == "US-AK"
+}
+
+test "Canada has 13 provinces and territories" {
+    let ca = subdivisions("Canada")?
+    assert ca.len() == 13
+    assert ca[0].code == "CA-AB"
+}
+
+test "subdivision coverage for other required countries" {
+    assert subdivisions("AU")?.len() == 8
+    assert subdivisions("Germany")?.len() == 16
+    assert subdivisions("UK")?.len() > 200
+    assert subdivisions("AQ")?.len() == 0
+}
+
+test "subdivisions of an unknown country fails" {
+    let failed = try {
+        let _ = subdivisions("Atlantis")?
+        false
+    } catch {
+        UnknownCountry { .. } => true,
+    }
+    assert failed
+}
+
+test "subdivision lookup by code" {
+    let ca = subdivision("US-CA")?
+    assert ca.name == "California"
+    assert ca.country == "US"
+    assert ca.parent == ""
+    assert subdivision(" us-ny ")?.name == "New York"
+    assert subdivision("DE-BY")?.name == "Bavaria"
+    let eng = subdivision("GB-ENG")?
+    assert eng.name == "England"
+    assert subdivision("GB-KEN")?.parent == "GB-ENG"
+}
+
+test "subdivision lookup rejects bad and retired codes" {
+    let bad = try {
+        let _ = subdivision("US-ZZ")?
+        "found"
+    } catch {
+        UnknownSubdivision { replaced_by, .. } => "unknown:$replaced_by",
+    }
+    assert bad == "unknown:"
+    let retired = try {
+        let _ = subdivision("CN-11")?
+        "found"
+    } catch {
+        UnknownSubdivision { replaced_by, .. } => replaced_by,
+    }
+    assert retired == "CN-BJ"
+    let junk = try {
+        let _ = subdivision("California")?
+        false
+    } catch {
+        UnknownSubdivision { .. } => true,
+    }
+    assert junk
+}
+
+test "find subdivision by name or code within a country" {
+    assert find_subdivision("United States", "california")?.code == "US-CA"
+    assert find_subdivision("US", "CA")?.code == "US-CA"
+    assert find_subdivision("us", "us-tx")?.name == "Texas"
+    assert find_subdivision("Canada", "Québec")?.code == "CA-QC"
+    assert find_subdivision("Canada", "quebec")?.code == "CA-QC"
+    assert find_subdivision("Deutschland", "Baden-Württemberg")?.code == "DE-BW"
+    let missing = try {
+        let _ = find_subdivision("US", "Ontario")?
+        false
+    } catch {
+        UnknownSubdivision { .. } => true,
+        _ => false,
+    }
+    assert missing
+}
+
+test "normalize folds case, accents and punctuation" {
+    assert normalize("  Côte  d'Ivoire ") == "cote divoire"
+    assert normalize("U.S.A.") == "usa"
+    assert normalize("Straße") == "strasse"
+    assert normalize("Trinidad & Tobago") == "trinidad and tobago"
+    assert normalize("The Gambia") == "gambia"
+    assert normalize("Guinea-Bissau") == "guinea bissau"
+    assert normalize("Россия") == "Россия"
+}
