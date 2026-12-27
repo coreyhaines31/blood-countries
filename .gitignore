@@ -1,0 +1,4 @@
+.blood/
+/cli/countries
+/countries-cli
+*.o

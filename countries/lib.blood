@@ -1,0 +1,196 @@
+namespace countries
+
+/// One ISO 3166-1 country or territory.
+pub struct Country {
+    /// Two-letter code, such as "US".
+    pub alpha2: str
+    /// Three-letter code, such as "USA".
+    pub alpha3: str
+    /// Three-digit numeric code with leading zeros, such as "840" or "004".
+    pub numeric: str
+    /// English short name from CLDR, such as "United States".
+    pub name: str
+}
+
+/// One ISO 3166-2 subdivision, such as a state, province, or region.
+pub struct Subdivision {
+    /// Full code, such as "US-CA".
+    pub code: str
+    /// The country's alpha-2 code, such as "US".
+    pub country: str
+    /// English name from CLDR, such as "California".
+    pub name: str
+    /// The code of the subdivision this one sits inside, or "" for a top-level one.
+    pub parent: str
+}
+
+/// A normalized name and the country it names.
+priv struct NameKey {
+    key: str
+    alpha2: str
+    text: str
+}
+
+/// A retired subdivision code and the codes that replaced it.
+priv struct SubdivisionAlias {
+    code: str
+    replacement: str
+}
+
+/// No country matches the input.
+@derive(Show)
+pub struct UnknownCountry {
+    pub input: str
+}
+
+/// No subdivision matches the input. `replaced_by` lists the codes that
+/// replaced a retired code, separated by spaces, or is "".
+@derive(Show)
+pub struct UnknownSubdivision {
+    pub input: str
+    pub replaced_by: str = ""
+}
+
+/// More than one subdivision of the country has this name.
+@derive(Show)
+pub struct AmbiguousSubdivision {
+    pub input: str
+    /// The matching codes, separated by spaces.
+    pub codes: str
+}
+
+/// The number of countries in the table.
+pub fn count() -> u64 {
+    COUNTRY_TABLE.len()
+}
+
+/// Every country, ordered by alpha-2 code.
+pub fn list() -> Vec<Country> {
+    let out: Vec<Country> = Vec.with_capacity(COUNTRY_TABLE.len())
+    for c in COUNTRY_TABLE {
+        out.push(c.clone())
+    }
+    out
+}
+
+/// Resolves an alpha-2, alpha-3 or numeric code, or an English name or alias,
+/// to its country. See `normalize` for how names are matched.
+pub fn resolve(input: str) -> Country fails { UnknownCountry } {
+    let key = normalize(input)
+    if !key.is_empty() {
+        if is_digits(key) && key.len() <= 3 {
+            let num = key.clone()
+            while num.len() < 3 {
+                num = "0$num"
+            }
+            for c in COUNTRY_TABLE {
+                if c.numeric == num { return c.clone() }
+            }
+        } else if is_letters(key) && (key.len() == 2 || key.len() == 3) {
+            let code = std.text.ascii_upper_str(key)
+            for c in COUNTRY_TABLE {
+                if c.alpha2 == code || c.alpha3 == code { return c.clone() }
+            }
+        }
+        for n in NAME_TABLE {
+            if n.key == key { return by_alpha2(n.alpha2) }
+        }
+    }
+    fail UnknownCountry { input: input.trim() }
+}
+
+/// Like `resolve`, but answers `.None` instead of failing.
+pub fn find(input: str) -> Option<Country> {
+    try {
+        let c = resolve(input)?
+        .Some(c)
+    } catch {
+        UnknownCountry { .. } => .None,
+    }
+}
+
+/// The English names and aliases `resolve` accepts for a country, given its alpha-2 code.
+pub fn aliases(alpha2: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in NAME_TABLE {
+        if n.alpha2 == alpha2 { out.push(n.text.clone()) }
+    }
+    out
+}
+
+/// The subdivisions of a country, ordered by code. `country` is anything
+/// `resolve` accepts. A country without subdivisions in the data gives `[]`.
+pub fn subdivisions(country: str) -> Vec<Subdivision> fails { UnknownCountry } {
+    let c = resolve(country)?
+    let out: Vec<Subdivision> = []
+    for s in SUBDIVISION_TABLE {
+        if s.country == c.alpha2 { out.push(s.clone()) }
+    }
+    out
+}
+
+/// The subdivision with an ISO 3166-2 code such as "US-CA" (case and
+/// surrounding whitespace are ignored). A retired code fails with the codes
+/// that replaced it in `replaced_by`.
+pub fn subdivision(code: str) -> Subdivision fails { UnknownSubdivision } {
+    let want = upper_trim(code)
+    for s in SUBDIVISION_TABLE {
+        if s.code == want { return s.clone() }
+    }
+    for a in SUBDIVISION_ALIAS_TABLE {
+        if a.code == want {
+            fail UnknownSubdivision { input: code.trim(), replaced_by: a.replacement.clone() }
+        }
+    }
+    fail UnknownSubdivision { input: code.trim() }
+}
+
+/// Finds a subdivision of `country` by its code suffix ("CA"), full code
+/// ("US-CA") or English name ("California"). Names match like `normalize`.
+pub fn find_subdivision(country: str, query: str) -> Subdivision fails { UnknownCountry, UnknownSubdivision, AmbiguousSubdivision } {
+    let c = resolve(country)?
+    let q = upper_trim(query)
+    let full = if q.starts_with("${c.alpha2}-") { q.clone() } else { "${c.alpha2}-$q" }
+    let key = normalize(query)
+    let hits: Vec<u64> = []
+    for i in 0..SUBDIVISION_TABLE.len() {
+        let s = SUBDIVISION_TABLE[i]
+        if s.country == c.alpha2 {
+            if s.code == full { return s.clone() }
+            if !key.is_empty() && normalize(s.name) == key { hits.push(i) }
+        }
+    }
+    if hits.len() == 1 { return SUBDIVISION_TABLE[hits[0]].clone() }
+    if hits.len() > 1 {
+        let codes = ""
+        for i in hits {
+            if !codes.is_empty() { codes.push(" ") }
+            codes.push(SUBDIVISION_TABLE[i].code)
+        }
+        fail AmbiguousSubdivision { input: query.trim(), codes }
+    }
+    fail UnknownSubdivision { input: query.trim() }
+}
+
+priv fn by_alpha2(code: str) -> Country {
+    for c in COUNTRY_TABLE {
+        if c.alpha2 == code { return c.clone() }
+    }
+    Country { alpha2: "", alpha3: "", numeric: "", name: "" }
+}
+
+priv fn is_digits(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn is_letters(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 'a' || b > 'z' { return false }
+    }
+    true
+}

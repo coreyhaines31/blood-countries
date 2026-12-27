@@ -1,0 +1,91 @@
+namespace countries_cli
+
+test "resolve prints a tab-separated record" {
+    provide { std.sys.Stdio.Capture } {
+        assert run(["resolve", "United", "States"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "US\tUSA\t840\tUnited States\n"
+    }
+}
+
+test "resolve --json prints a JSON object" {
+    provide { std.sys.Stdio.Capture } {
+        assert run(["resolve", "USA", "--json"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\"alpha2\":\"US\",\"alpha3\":\"USA\",\"numeric\":\"840\",\"name\":\"United States\"}\n"
+    }
+}
+
+test "info lists aliases and the subdivision count" {
+    provide { std.sys.Stdio.Capture } {
+        assert run(["info", "DE"]) == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("name:         Germany\n")
+        assert out.contains("Deutschland")
+        assert out.contains("subdivisions: 16\n")
+    }
+}
+
+test "subdivisions prints one line per subdivision" {
+    provide { std.sys.Stdio.Capture } {
+        assert run(["subdivisions", "US"]) == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.lines().len() == 51
+        assert out.starts_with("US-AK\tAlaska\n")
+    }
+}
+
+test "subdivision by code and by name" {
+    provide { std.sys.Stdio.Capture } {
+        assert run(["subdivision", "US-CA", "--json"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\"code\":\"US-CA\",\"name\":\"California\",\"country\":\"US\",\"parent\":\"\"}\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run(["subdivision", "Canada", "british", "columbia"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.starts_with("code:    CA-BC\n")
+    }
+}
+
+test "list prints all countries" {
+    provide { std.sys.Stdio.Capture } {
+        assert run(["list"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.lines().len() == 249
+    }
+}
+
+test "unknown input exits 1 with a message" {
+    provide { std.sys.Stdio.Capture } {
+        assert run(["resolve", "Atlantis"]) == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("unknown country: \"Atlantis\"")
+        assert run(["subdivision", "US-ZZ"]) == 1
+        assert run(["subdivisions", "Narnia"]) == 1
+    }
+}
+
+test "unknown input with --json prints a JSON error" {
+    provide { std.sys.Stdio.Capture } {
+        assert run(["subdivision", "US-PR", "--json"]) == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\"error\":\"unknown_subdivision\",\"input\":\"US-PR\",\"replaced_by\":\"PR\"}\n"
+    }
+}
+
+test "bad usage exits 2" {
+    provide { std.sys.Stdio.Capture } {
+        assert run([]) == 2
+        assert run(["frobnicate"]) == 2
+        assert run(["resolve"]) == 2
+        assert run(["list", "extra"]) == 2
+        assert run(["--nope"]) == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "help prints usage and exits 0" {
+    provide { std.sys.Stdio.Capture } {
+        assert run(["--help"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("countries subdivision <code>")
+    }
+}
+
+test "quote escapes JSON specials" {
+    assert quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\""
+    assert quote("\t") == "\"\\u0009\""
+}
