@@ -196,7 +196,7 @@ test "find subdivision by name or code within a country" {
         false
     } catch {
         UnknownSubdivision { .. } => true,
-        _ => false,
+        UnknownCountry { .. } | AmbiguousSubdivision { .. } => false,
     }
     assert missing
 }
