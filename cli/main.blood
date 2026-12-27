@@ -1,0 +1,257 @@
+/// The `countries` command-line tool over the `countries` library.
+namespace countries_cli
+
+priv const USAGE: str = """
+    countries: look up ISO 3166 countries and subdivisions (data: Unicode CLDR)
+
+    Usage:
+      countries resolve <country>                 the country for a code, name or alias
+      countries info <country>                    the country record, its aliases and subdivision count
+      countries list                              every country
+      countries subdivisions <country>            the country's ISO 3166-2 subdivisions
+      countries subdivision <code>                one subdivision by code, such as US-CA
+      countries subdivision <country> <name>      one subdivision by name or code within a country
+
+    Options:
+      --json       print JSON instead of text
+      -h, --help   print this help
+      --version    print the version and data version
+
+    A <country> is an alpha-2, alpha-3 or numeric code or an English name; quote
+    names with spaces or pass them as several words. Exit status: 0 found,
+    1 not found, 2 bad usage.
+    """
+
+priv const VERSION: str = "0.1.0"
+
+/// Exit status for a lookup that found nothing.
+priv const NOT_FOUND: u8 = 1
+/// Exit status for bad usage.
+priv const USAGE_ERROR: u8 = 2
+
+/// Runs the tool on `args` (without the program name) and returns its exit status.
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    let json = false
+    let help = false
+    let version = false
+    let words: Vec<str> = []
+    for a in args {
+        if a == "--json" {
+            json = true
+        } else if a == "-h" || a == "--help" {
+            help = true
+        } else if a == "--version" {
+            version = true
+        } else if a.starts_with("-") && a.len() > 1 && !is_number(a) {
+            return usage_error("unknown option: $a")
+        } else {
+            words.push(a.clone())
+        }
+    }
+    if help || (words.len() > 0 && words[0] == "help") {
+        return emit(USAGE)
+    }
+    if version {
+        if json {
+            return emit("{\"version\":${quote(VERSION)},\"data\":${quote(countries.DATA_VERSION)}}\n")
+        }
+        return emit("countries $VERSION (${countries.DATA_VERSION})\n")
+    }
+    if words.is_empty() {
+        return usage_error("missing command")
+    }
+    let cmd = words[0].clone()
+    let rest = join_from(words, 1)
+    if cmd == "resolve" || cmd == "info" {
+        if rest.trim().is_empty() { return usage_error("$cmd needs a country") }
+        return try {
+            let c = countries.resolve(rest)?
+            if cmd == "resolve" {
+                if json { emit("${country_json(c)}\n") } else { emit("${country_line(c)}\n") }
+            } else {
+                info(c, json)
+            }
+        } catch {
+            countries.UnknownCountry { input } => not_found("unknown_country", "unknown country", input, "", json),
+        }
+    }
+    if cmd == "list" {
+        if words.len() > 1 { return usage_error("list takes no arguments") }
+        let out = if json { "[" } else { "" }
+        let first = true
+        for c in countries.list() {
+            if json {
+                if !first { out.push(",") }
+                out.push(country_json(c))
+            } else {
+                out.push(country_line(c))
+                out.push("\n")
+            }
+            first = false
+        }
+        if json { out.push("]\n") }
+        return emit(out)
+    }
+    if cmd == "subdivisions" {
+        if rest.trim().is_empty() { return usage_error("subdivisions needs a country") }
+        return try {
+            let c = countries.resolve(rest)?
+            let subs = countries.subdivisions(c.alpha2)?
+            if json {
+                let out = "{\"country\":${quote(c.alpha2)},\"count\":${subs.len()},\"subdivisions\":["
+                for i in 0..subs.len() {
+                    if i > 0 { out.push(",") }
+                    out.push(subdivision_json(subs[i]))
+                }
+                out.push("]}\n")
+                emit(out)
+            } else {
+                let out = ""
+                for s in subs {
+                    out.push(subdivision_line(s))
+                    out.push("\n")
+                }
+                emit(out)
+            }
+        } catch {
+            countries.UnknownCountry { input } => not_found("unknown_country", "unknown country", input, "", json),
+        }
+    }
+    if cmd == "subdivision" {
+        if words.len() < 2 { return usage_error("subdivision needs a code, or a country and a name") }
+        return try {
+            let s = if words.len() == 2 {
+                countries.subdivision(words[1])?
+            } else {
+                countries.find_subdivision(words[1], join_from(words, 2))?
+            }
+            if json { emit("${subdivision_json(s)}\n") } else { emit(subdivision_detail(s)) }
+        } catch {
+            countries.UnknownCountry { input } => not_found("unknown_country", "unknown country", input, "", json),
+            countries.UnknownSubdivision { input, replaced_by } => not_found("unknown_subdivision", "unknown subdivision", input, replaced_by, json),
+            countries.AmbiguousSubdivision { input, codes } => ambiguous(input, codes, json),
+        }
+    }
+    usage_error("unknown command: $cmd")
+}
+
+/// The program entry.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    run(std.os.args())
+}
+
+priv fn info(c: countries.Country, json: bool) -> u8 needs { std.sys.Stdio } {
+    let names = countries.aliases(c.alpha2)
+    let subs = try { countries.subdivisions(c.alpha2)? } catch { countries.UnknownCountry { .. } => [] }
+    if json {
+        let out = "{\"alpha2\":${quote(c.alpha2)},\"alpha3\":${quote(c.alpha3)},\"numeric\":${quote(c.numeric)},\"name\":${quote(c.name)},\"aliases\":["
+        for i in 0..names.len() {
+            if i > 0 { out.push(",") }
+            out.push(quote(names[i]))
+        }
+        out.push("],\"subdivision_count\":${subs.len()}}\n")
+        return emit(out)
+    }
+    let out = "alpha2:       ${c.alpha2}\nalpha3:       ${c.alpha3}\nnumeric:      ${c.numeric}\nname:         ${c.name}\naliases:      ${std.text.join(names, ", ")}\nsubdivisions: ${subs.len()}\n"
+    emit(out)
+}
+
+priv fn country_line(c: countries.Country) -> str {
+    "${c.alpha2}\t${c.alpha3}\t${c.numeric}\t${c.name}"
+}
+
+priv fn country_json(c: countries.Country) -> str {
+    "{\"alpha2\":${quote(c.alpha2)},\"alpha3\":${quote(c.alpha3)},\"numeric\":${quote(c.numeric)},\"name\":${quote(c.name)}}"
+}
+
+priv fn subdivision_line(s: countries.Subdivision) -> str {
+    if s.parent.is_empty() { "${s.code}\t${s.name}" } else { "${s.code}\t${s.name}\t${s.parent}" }
+}
+
+priv fn subdivision_detail(s: countries.Subdivision) -> str {
+    let out = "code:    ${s.code}\nname:    ${s.name}\ncountry: ${s.country}\n"
+    if !s.parent.is_empty() { out.push("parent:  ${s.parent}\n") }
+    out
+}
+
+priv fn subdivision_json(s: countries.Subdivision) -> str {
+    "{\"code\":${quote(s.code)},\"name\":${quote(s.name)},\"country\":${quote(s.country)},\"parent\":${quote(s.parent)}}"
+}
+
+priv fn not_found(code: str, what: str, input: str, replaced_by: str, json: bool) -> u8 needs { std.sys.Stdio } {
+    if json {
+        let out = "{\"error\":${quote(code)},\"input\":${quote(input)}"
+        if !replaced_by.is_empty() { out.push(",\"replaced_by\":${quote(replaced_by)}") }
+        out.push("}\n")
+        let _ = emit(out)
+    } else if replaced_by.is_empty() {
+        std.sys.Stdio.eprintln("countries: $what: \"$input\"")
+    } else {
+        std.sys.Stdio.eprintln("countries: $what: \"$input\" (retired; replaced by $replaced_by)")
+    }
+    NOT_FOUND
+}
+
+priv fn ambiguous(input: str, codes: str, json: bool) -> u8 needs { std.sys.Stdio } {
+    if json {
+        let _ = emit("{\"error\":\"ambiguous_subdivision\",\"input\":${quote(input)},\"codes\":${quote(codes)}}\n")
+    } else {
+        std.sys.Stdio.eprintln("countries: \"$input\" matches several subdivisions: $codes; use a code")
+    }
+    NOT_FOUND
+}
+
+priv fn usage_error(msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("countries: $msg\nRun `countries --help` for usage.")
+    USAGE_ERROR
+}
+
+/// Writes `s` to stdout; 0 on success, 1 if stdout fails.
+priv fn emit(s: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(s)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+    }
+}
+
+priv fn join_from(words: Vec<str>, from: u64) -> str {
+    let out = ""
+    for i in from..words.len() {
+        if i > from { out.push(" ") }
+        out.push(words[i])
+    }
+    out
+}
+
+priv fn is_number(s: str) -> bool {
+    for i in 1..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    s.len() > 1
+}
+
+/// `s` as a JSON string literal.
+priv fn quote(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        if c == '"' {
+            out.push("\\\"")
+        } else if c == '\\' {
+            out.push("\\\\")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c < 0x20 {
+            out.push("\\u00")
+            let hex = "0123456789abcdef"
+            out.push(hex[(c / 16).to_u64()..(c / 16).to_u64() + 1])
+            out.push(hex[(c % 16).to_u64()..(c % 16).to_u64() + 1])
+        } else {
+            out.push_scalar(c)
+        }
+    }
+    out.push("\"")
+    out
+}
