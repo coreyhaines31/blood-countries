@@ -1,0 +1,46 @@
+namespace countries
+
+/// The matching key for a country or subdivision name.
+///
+/// ASCII letters are lowercased. Letters from U+00C0 to U+017F (Latin-1 and
+/// Latin Extended-A) fold to ASCII, so "Côte d'Ivoire" matches "cote divoire"
+/// and "ß" matches "ss". Periods and apostrophes are dropped ("U.S.A." is
+/// "usa"), "&" reads as "and", and other punctuation and whitespace separate
+/// words. Runs of spaces collapse, and a leading "the" is dropped. Other
+/// characters, such as Greek or Cyrillic letters, are kept unchanged.
+pub fn normalize(text: str) -> str {
+    let raw = ""
+    for c in text.chars() {
+        if c >= 'A' && c <= 'Z' {
+            raw.push_scalar(c + 32)
+        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            raw.push_scalar(c)
+        } else if c == '&' {
+            raw.push(" and ")
+        } else if c == '.' || c == '\'' || c == 0x2018 || c == 0x2019 || c == 0x02BC {
+            continue
+        } else if c < 0xC0 || (c >= 0x2010 && c <= 0x2015) {
+            raw.push(" ")
+        } else if c < 0x180 {
+            raw.push(FOLD_TABLE[(c - 0xC0).to_u64()])
+        } else {
+            raw.push_scalar(c)
+        }
+    }
+    let out = ""
+    for w in raw.split(" ") {
+        if !w.is_empty() {
+            if !out.is_empty() { out.push(" ") }
+            out.push(w)
+        }
+    }
+    if out.starts_with("the ") {
+        return out[4..].clone()
+    }
+    out
+}
+
+/// `s` with ASCII letters uppercased and surrounding whitespace removed.
+priv fn upper_trim(s: str) -> str {
+    std.text.ascii_upper_str(s.trim())
+}
