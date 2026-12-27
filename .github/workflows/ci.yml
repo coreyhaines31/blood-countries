@@ -1,0 +1,57 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+
+      - name: Install the pinned Blood toolchain
+        run: |
+          ver=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' workspace.blood)
+          test -n "$ver"
+          curl -fsSLO "https://raw.githubusercontent.com/anomalyco/blood/v$ver/tools/install/install.sh"
+          sh install.sh --version "$ver"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch packages
+        run: blood pkg fetch
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        run: blood lint
+
+      - name: Test
+        run: blood test
+
+      - name: Build
+        run: blood build countries_cli.main -o ./countries-cli
+
+      - name: CLI smoke test
+        run: |
+          set -eu
+          test "$(./countries-cli resolve 'United States' | cut -f1)" = US
+          ./countries-cli resolve USA --json | grep -q '"alpha2":"US"'
+          ./countries-cli info DE | grep -q Germany
+          test "$(./countries-cli subdivisions US | wc -l)" -eq 51
+          test "$(./countries-cli subdivisions CA | wc -l)" -eq 13
+          ./countries-cli subdivision US-CA | grep -q California
+          test "$(./countries-cli list | wc -l)" -eq 249
+          ./countries-cli --help | grep -q Usage
+          if ./countries-cli resolve Atlantis; then exit 1; fi
+          set +e
+          ./countries-cli frobnicate
+          test $? -eq 2
